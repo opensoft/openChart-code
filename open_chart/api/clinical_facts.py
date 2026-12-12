@@ -121,7 +121,6 @@ class Publisher:
         if not encounter:
             raise Refused("missing_encounter")
         if old:
-            predecessors(refs, old)
             index = {identity(ref)[:2]: ref for ref in refs}
             history = History(db, self.peer.scope)
             for ref in old:
@@ -163,6 +162,8 @@ class Publisher:
                     raise Refused("event_conflict")
             else:
                 msg = self._message(kind, payload)
+                if kind == CORRECT:
+                    predecessors(payload["resource_refs"], payload.get("supersedes", []))
                 if kind == RETRACT:
                     self._withdraw(db, payload["resource_refs"])
                 else:
