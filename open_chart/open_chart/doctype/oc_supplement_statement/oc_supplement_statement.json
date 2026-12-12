@@ -18,6 +18,7 @@
   "code_system",
   "code_value",
   "code_display",
+  "dose_amount_omitted",
   "dose_amount",
   "dose_unit",
   "frequency",
@@ -99,6 +100,15 @@
    "label": "Code Display"
   },
   {
+   "fieldname": "dose_amount_omitted",
+   "fieldtype": "Check",
+   "label": "Dose Amount Omitted",
+   "default": "0",
+   "hidden": 1,
+   "read_only": 1
+  },
+  {
+   "depends_on": "eval:!doc.dose_amount_omitted",
    "fieldname": "dose_amount",
    "fieldtype": "Float",
    "label": "Dose Amount"

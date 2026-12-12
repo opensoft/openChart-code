@@ -64,14 +64,26 @@ def _existing_submissions(patient: str) -> list[dict]:
     return rows
 
 
+def _storage_fields(row: dict) -> dict:
+    """Frappe stores an omitted Float as zero. Keep presence out of the public payload."""
+    fields = row["fields"]
+    if row["doctype"] in ("OC Medication Statement", "OC Supplement Statement"):
+        return {**fields, "dose_amount_omitted": int("dose_amount" not in fields)}
+    return fields
+
+
 def _statement_rows(submission_name: str) -> list[dict]:
     census = core.load_census()
     rows: list[dict] = []
     for family_name, mapping in core.family_maps(census).items():
         fieldnames = ["name", "assertion_kind", *mapping["fields"].values()]
+        if "dose_amount" in fieldnames:
+            fieldnames.append("dose_amount_omitted")
         for doc in frappe.get_all(
             mapping["doctype"], filters={"submission": submission_name}, fields=fieldnames
         ):
+            if doc.pop("dose_amount_omitted", 0):
+                doc.pop("dose_amount", None)
             fields = {k: v for k, v in doc.items() if k != "name" and v not in (None, "")}
             rows.append({"doctype": mapping["doctype"], "record_family": family_name, "fields": fields})
     return sorted(rows, key=lambda r: str((r.get("fields") or {}).get("source_entry_id")))
@@ -120,7 +132,7 @@ def submit(
         ).insert()
         for row in rows:
             frappe.get_doc(
-                {"doctype": row["doctype"], "patient": patient, "submission": submission.name, **row["fields"]}
+                {"doctype": row["doctype"], "patient": patient, "submission": submission.name, **_storage_fields(row)}
             ).insert()
     finally:
         frappe.flags.oc_api_write = False
@@ -147,7 +159,7 @@ def amend(submission_name: str, payload, reason: str, submitter_context: str):
                     "doctype": row["doctype"],
                     "patient": prior.patient,
                     "submission": successor.name,
-                    **row["fields"],
+                    **_storage_fields(row),
                 }
             ).insert()
         frappe.flags.oc_api_amend = True
