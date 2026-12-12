@@ -18,6 +18,7 @@ clinical claims (FR-008).
 from __future__ import annotations
 
 import json
+import math
 from typing import Any, Mapping
 
 try:
@@ -48,8 +49,23 @@ def _require_context(submitter_context: str, purpose_or_consent_ref: str) -> Non
     frappe.only_for(("System Manager",), message=True)
 
 
-def _payload(payload: Any) -> dict:
-    return json.loads(payload) if isinstance(payload, str) else dict(payload)
+def _validated_rows(payload: Any) -> list[dict]:
+    body = json.loads(payload) if isinstance(payload, str) else dict(payload)
+    rows = core.build_rows(body, core.load_census())
+    for row in rows:
+        fields = row["fields"]
+        if "dose_amount" not in fields:
+            continue
+        # Reject malformed input before hashing or Frappe's permissive Float conversion.
+        value = fields["dose_amount"]
+        try:
+            dose = float(value)
+        except (ValueError, TypeError, OverflowError):
+            dose = math.nan
+        if isinstance(value, bool) or not math.isfinite(dose):
+            frappe.throw("dose_amount must be a finite number or omitted.")
+        fields["dose_amount"] = dose
+    return rows
 
 
 def _existing_submissions(patient: str) -> list[dict]:
@@ -101,9 +117,7 @@ def submit(
     """Idempotent submit (FR-003/FR-004): replay returns the existing
     submission and creates NOTHING; divergence refuses loudly."""
     _require_context(submitter_context, purpose_or_consent_ref)
-    body = _payload(payload)
-    census = core.load_census()
-    rows = core.build_rows(body, census)
+    rows = _validated_rows(payload)
     decision, existing_name = core.idempotency_decision(
         _existing_submissions(patient), patient, idempotency_key, core.content_hash(rows)
     )
@@ -148,8 +162,7 @@ def amend(submission_name: str, payload, reason: str, submitter_context: str):
     fields = core.successor_fields(
         prior.as_dict(), submitter_context, reason, frappe.utils.now_datetime()
     )
-    census = core.load_census()
-    rows = core.build_rows(_payload(payload), census)
+    rows = _validated_rows(payload)
     frappe.flags.oc_api_write = True
     try:
         successor = frappe.get_doc({"doctype": SUBMISSION, **fields}).insert()

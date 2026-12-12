@@ -103,6 +103,23 @@ class TestIntakeAPI(FrappeTestCase):
                     self.assertEqual(after.get("dose_amount"), entry.get("dose_amount"))
                     self.assertEqual(v1.read_submission(name)["rows"][0]["fields"], saved)
 
+    def test_malformed_dose_cannot_be_stored_as_zero(self):
+        for family in ("medication", "supplement"):
+            entry = {"entry_id": "SYN-DOSE", "reported_text": "Synthetic", "dose_amount": None}
+            body = {"families": {family: {"entries": [entry]}}}
+            first = self.submit(f"SYN-null-{family}", body)
+            self.assertNotIn("dose_amount", first["rows"][0]["fields"])
+            name = first["submission"]["name"]
+            count = frappe.db.count(v1.SUBMISSION, {"patient": self.patient})
+            for bad in ("", "unknown", False, True, "NaN", "Infinity", [], {}):
+                entry["dose_amount"] = bad
+                with self.assertRaisesRegex(frappe.ValidationError, "dose_amount"):
+                    self.submit(f"SYN-bad-{family}", body)
+                with self.assertRaisesRegex(frappe.ValidationError, "dose_amount"):
+                    v1.amend(name, body, "SYN invalid", CONTEXT["submitter_context"])
+            self.assertEqual(frappe.db.count(v1.SUBMISSION, {"patient": self.patient}), count)
+            self.assertEqual(v1.read_submission(name)["submission"]["lifecycle_state"], "accepted")
+
     def test_amend_creates_successor(self):
         first = self.submit()
         amended_payload = copy.deepcopy(self.payload)
