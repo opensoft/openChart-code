@@ -18,6 +18,7 @@ clinical claims (FR-008).
 from __future__ import annotations
 
 import json
+import math
 from typing import Any, Mapping
 
 try:
@@ -48,8 +49,23 @@ def _require_context(submitter_context: str, purpose_or_consent_ref: str) -> Non
     frappe.only_for(("System Manager",), message=True)
 
 
-def _payload(payload: Any) -> dict:
-    return json.loads(payload) if isinstance(payload, str) else dict(payload)
+def _validated_rows(payload: Any) -> list[dict]:
+    body = json.loads(payload) if isinstance(payload, str) else dict(payload)
+    rows = core.build_rows(body, core.load_census())
+    for row in rows:
+        fields = row["fields"]
+        if "dose_amount" not in fields:
+            continue
+        # Reject malformed input before hashing or Frappe's permissive Float conversion.
+        value = fields["dose_amount"]
+        try:
+            dose = float(value)
+        except (ValueError, TypeError, OverflowError):
+            dose = math.nan
+        if isinstance(value, bool) or not math.isfinite(dose):
+            frappe.throw("dose_amount must be a finite number or omitted.")
+        fields["dose_amount"] = dose
+    return rows
 
 
 def _existing_submissions(patient: str) -> list[dict]:
@@ -64,14 +80,26 @@ def _existing_submissions(patient: str) -> list[dict]:
     return rows
 
 
+def _storage_fields(row: dict) -> dict:
+    """Frappe stores an omitted Float as zero. Keep presence out of the public payload."""
+    fields = row["fields"]
+    if row["doctype"] in ("OC Medication Statement", "OC Supplement Statement"):
+        return {**fields, "dose_amount_omitted": int("dose_amount" not in fields)}
+    return fields
+
+
 def _statement_rows(submission_name: str) -> list[dict]:
     census = core.load_census()
     rows: list[dict] = []
     for family_name, mapping in core.family_maps(census).items():
         fieldnames = ["name", "assertion_kind", *mapping["fields"].values()]
+        if "dose_amount" in fieldnames:
+            fieldnames.append("dose_amount_omitted")
         for doc in frappe.get_all(
             mapping["doctype"], filters={"submission": submission_name}, fields=fieldnames
         ):
+            if doc.pop("dose_amount_omitted", 0):
+                doc.pop("dose_amount", None)
             fields = {k: v for k, v in doc.items() if k != "name" and v not in (None, "")}
             rows.append({"doctype": mapping["doctype"], "record_family": family_name, "fields": fields})
     return sorted(rows, key=lambda r: str((r.get("fields") or {}).get("source_entry_id")))
@@ -89,9 +117,7 @@ def submit(
     """Idempotent submit (FR-003/FR-004): replay returns the existing
     submission and creates NOTHING; divergence refuses loudly."""
     _require_context(submitter_context, purpose_or_consent_ref)
-    body = _payload(payload)
-    census = core.load_census()
-    rows = core.build_rows(body, census)
+    rows = _validated_rows(payload)
     decision, existing_name = core.idempotency_decision(
         _existing_submissions(patient), patient, idempotency_key, core.content_hash(rows)
     )
@@ -120,7 +146,7 @@ def submit(
         ).insert()
         for row in rows:
             frappe.get_doc(
-                {"doctype": row["doctype"], "patient": patient, "submission": submission.name, **row["fields"]}
+                {"doctype": row["doctype"], "patient": patient, "submission": submission.name, **_storage_fields(row)}
             ).insert()
     finally:
         frappe.flags.oc_api_write = False
@@ -136,8 +162,7 @@ def amend(submission_name: str, payload, reason: str, submitter_context: str):
     fields = core.successor_fields(
         prior.as_dict(), submitter_context, reason, frappe.utils.now_datetime()
     )
-    census = core.load_census()
-    rows = core.build_rows(_payload(payload), census)
+    rows = _validated_rows(payload)
     frappe.flags.oc_api_write = True
     try:
         successor = frappe.get_doc({"doctype": SUBMISSION, **fields}).insert()
@@ -147,7 +172,7 @@ def amend(submission_name: str, payload, reason: str, submitter_context: str):
                     "doctype": row["doctype"],
                     "patient": prior.patient,
                     "submission": successor.name,
-                    **row["fields"],
+                    **_storage_fields(row),
                 }
             ).insert()
         frappe.flags.oc_api_amend = True
