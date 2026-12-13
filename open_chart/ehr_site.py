@@ -37,7 +37,7 @@ def _snapshot(scope, encounter):
 
 def _source(scope, encounter):
     payload = _snapshot(scope, encounter)
-    if payload and not payload.get("_withdrawn"):
+    if payload and payload.get("conditions") and not payload.get("_withdrawn"):
         confirmed = frozenset((c["id"], c["version"]) for c in payload["conditions"])
         return SignedEncounter(payload, confirmed)
 
@@ -97,11 +97,30 @@ def sign(encounter, event, snapshot):
 
 
 @frappe.whitelist(methods=["POST"])
-def withdraw(encounter, event, targets):
-    return _publish(encounter, event, None, targets)
+def withdraw(encounter, event, targets, reason="withdrawn"):
+    check(reason in ("withdrawn", "entered_in_error"), "invalid_retraction")
+    return _publish(encounter, event, None, targets, reason)
 
 
-def _publish(encounter, event, snapshot, targets):
+def _remaining(previous, chosen, valid, reason):
+    current = chosen & valid
+    if reason == "entered_in_error":
+        check(
+            len(chosen) == len(current) == 1 and next(iter(current))[0] in ("Procedure", "Condition"),
+            "invalid_retraction",
+        )
+    if any(kind == "Encounter" for kind, _, _ in chosen):
+        return dict(previous, _withdrawn=True)
+    value = deepcopy(previous)
+    for field, kind in (("procedures", "Procedure"), ("conditions", "Condition")):
+        if field in value:
+            value[field] = [row for row in value[field] if (kind, row["id"], row["version"]) not in current]
+            if field == "procedures" and not value[field]:
+                del value[field]
+    return value
+
+
+def _publish(encounter, event, snapshot, targets, reason=None):
     cfg = config("chart")
     require(cfg)
     gate = locked(cfg)
@@ -109,7 +128,10 @@ def _publish(encounter, event, snapshot, targets):
     peer = channel(cfg, uid, gate.version(creating=True))
     scope = peer.scope
     event = str(UUID(event))
-    intent = fingerprint([encounter, snapshot, targets, frappe.session.user])
+    data = [encounter, snapshot, targets, frappe.session.user]
+    if reason == "entered_in_error":
+        data.append(reason)
+    intent = fingerprint(data)
     saved = frappe.db.sql(
         "SELECT intent,message_id FROM ehr_events WHERE scope=%s AND source_event=%s FOR UPDATE",
         (scope, event),
@@ -140,7 +162,9 @@ def _publish(encounter, event, snapshot, targets):
                 "unpublished_target",
             )
         # A superseded-only withdrawal must not hide the corrected snapshot.
-        value = dict(previous, _withdrawn=True) if chosen & valid else previous
+        if reason == "entered_in_error":
+            peer.require("read")
+        value = _remaining(previous, chosen, valid, reason)
         kind, refs, old = RETRACT, targets, []
 
     pub = Publisher(peer, SiteLedger(), clinician_source=_source)
@@ -156,7 +180,7 @@ def _publish(encounter, event, snapshot, targets):
         old=old,
         event=event,
         encounter=encounter,
-        reason="withdrawn" if kind == RETRACT else None,
+        reason=reason,
     )
     msg = peer.unpack("notify", packet)
     if kind == RETRACT:
@@ -208,15 +232,31 @@ def _send(cfg, job):
     msg = json.loads(decrypt(body))
     peer = channel(cfg, msg["link_id"], version, dispatching=True)
     check(peer.scope == scope and msg["message_id"] == mid and binding(peer, msg) == digest)
-    gate.admit(peer, msg)
-    received = exchange(cfg, peer.link, version, peer.pack("notify", msg))
-    ack = peer.unpack("receipt/" + mid, received)
-    gate.admit(peer, msg)
+    entry = gate.record["entries"].get(mid)
+    if version == "1.0" and gate.phase == "drain" and entry and entry["until"] <= time.time():
+        # Ask only for existing evidence. The clinical packet never leaves this
+        # site after expiry. The receiver checks the same signed inventory.
+        gate.current()
+        check(mid not in gate.record["closed"] and entry["scope"] == scope and entry["digest"] == digest)
+        query = {"event": mid, "entry": entry, "revision": fingerprint(gate.record)}
+        packet = peer.pack("receipt.lookup", query)
+        result = exchange(cfg, peer.link, version, packet, receipt_only=True)
+        proof = peer.unpack("receipt.confirm/" + mid, result)
+        check(proof["query"] == query, "receipt_mismatch")
+        ack = proof["ack"]
+    else:
+        gate.admit(peer, msg)
+        received = exchange(cfg, peer.link, version, peer.pack("notify", msg))
+        ack = peer.unpack("receipt/" + mid, received)
+    # Admission at the receiver governs acceptance. The reply can arrive
+    # after expiration without authorizing another clinical delivery.
+    gate.current()
     if ack.get("retry"):
         return "retry"
     expected = {FINAL: "read_final_facts", CORRECT: "read_corrected_facts", RETRACT: "review_withdrawal"}
     check(ack["action"] == expected[msg["message_type"]], "invalid_receipt")
-    return "review" if ack.get("reconcile") else "accepted"
+    # The receiver persists clinical review separately from transport.
+    return "accepted"
 
 
 def dispatch(limit=20):
@@ -266,9 +306,14 @@ def redrive(mid):
     require(cfg)
     gate = locked(cfg)
     check(gate.phase != "frozen")
+    entry = gate.record["entries"].get(mid)
+    lookup = bool(
+        gate.phase == "drain" and entry and mid not in gate.record["closed"] and entry["until"] <= time.time()
+    )
     frappe.db.sql(
         """UPDATE ehr_outbox SET status='ready',next_due=0 WHERE pair=%s AND message_id=%s
-        AND status='held' AND last_code='retry' AND envelope IS NOT NULL""",
-        (pair_id(cfg), mid),
+        AND status='held' AND (last_code='retry' OR (wire_version='1.0' AND %s=1))
+        AND envelope IS NOT NULL""",
+        (pair_id(cfg), mid, int(lookup)),
     )
     check(frappe.db._cursor.rowcount == 1, "redrive_refused")
