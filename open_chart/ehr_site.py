@@ -38,6 +38,12 @@ def _snapshot(scope, encounter):
 def _source(scope, encounter):
     payload = _snapshot(scope, encounter)
     if payload and payload.get("conditions") and not payload.get("_withdrawn"):
+        # Never renumber immutable signed diagnoses after partial withdrawal.
+        # A clinician must sign a corrected version for any resulting gap.
+        if sorted(row["rank"] for row in payload["conditions"]) != list(
+            range(1, len(payload["conditions"]) + 1)
+        ):
+            return None
         confirmed = frozenset((c["id"], c["version"]) for c in payload["conditions"])
         return SignedEncounter(payload, confirmed)
 
@@ -232,22 +238,9 @@ def _send(cfg, job):
     msg = json.loads(decrypt(body))
     peer = channel(cfg, msg["link_id"], version, dispatching=True)
     check(peer.scope == scope and msg["message_id"] == mid and binding(peer, msg) == digest)
-    entry = gate.record["entries"].get(mid)
-    if version == "1.0" and gate.phase == "drain" and entry and entry["until"] <= time.time():
-        # Ask only for existing evidence. The clinical packet never leaves this
-        # site after expiry. The receiver checks the same signed inventory.
-        gate.current()
-        check(mid not in gate.record["closed"] and entry["scope"] == scope and entry["digest"] == digest)
-        query = {"event": mid, "entry": entry, "revision": fingerprint(gate.record)}
-        packet = peer.pack("receipt.lookup", query)
-        result = exchange(cfg, peer.link, version, packet, receipt_only=True)
-        proof = peer.unpack("receipt.confirm/" + mid, result)
-        check(proof["query"] == query, "receipt_mismatch")
-        ack = proof["ack"]
-    else:
-        gate.admit(peer, msg)
-        received = exchange(cfg, peer.link, version, peer.pack("notify", msg))
-        ack = peer.unpack("receipt/" + mid, received)
+    gate.admit(peer, msg)
+    received = exchange(cfg, peer.link, version, peer.pack("notify", msg))
+    ack = peer.unpack("receipt/" + mid, received)
     # Admission at the receiver governs acceptance. The reply can arrive
     # after expiration without authorizing another clinical delivery.
     gate.current()
@@ -306,14 +299,9 @@ def redrive(mid):
     require(cfg)
     gate = locked(cfg)
     check(gate.phase != "frozen")
-    entry = gate.record["entries"].get(mid)
-    lookup = bool(
-        gate.phase == "drain" and entry and mid not in gate.record["closed"] and entry["until"] <= time.time()
-    )
     frappe.db.sql(
         """UPDATE ehr_outbox SET status='ready',next_due=0 WHERE pair=%s AND message_id=%s
-        AND status='held' AND (last_code='retry' OR (wire_version='1.0' AND %s=1))
-        AND envelope IS NOT NULL""",
-        (pair_id(cfg), mid, int(lookup)),
+        AND status='held' AND last_code='retry' AND envelope IS NOT NULL""",
+        (pair_id(cfg), mid),
     )
     check(frappe.db._cursor.rowcount == 1, "redrive_refused")
