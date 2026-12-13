@@ -8,7 +8,33 @@ Use `billing_endpoint(publisher.respond)` for signed capability and facts reques
 
 The QA harness lives at `deploy/practicelab/clinical_facts_qa.py` in the openPractice code candidate. Run it with both candidate packages installed. It uses a synthetic source and loopback transport. The HMAC authenticates each exchange and does not encrypt it. Do not expose the test listener, inject a real clinical source or install billing routes on a shared site as part of these tests.
 
-The SQLite ledger is for isolated qualification. Shared use requires owner-approved schema alignment, private transport, credentials, an authorized encounter capability and transactional outbox integration with recovery and replay policy. No site hooks or Frappe API methods are registered by this module.
+SQLite remains available for isolated adapter qualification. The following Frappe integration uses the site's transactional MariaDB connection and is disabled by default.
+
+## Frappe site connection
+
+This integration is opt-in. With no `ehr_exchange` settings the background tasks do nothing. The site adapters require Frappe with MariaDB, its password encryption service, requests and cryptography with Ed25519 support. Configure only one ordered pair per site. Run the site migration after adding the binding so the site creates its own `ehr_*` tables. No clinical tables are shared. Keep the integration accounts, signing authority and billing staff separate.
+
+- Both sites need the same tenant, stable `chart` and `practice` issuer IDs, the two approval public keys in `approvers`, distinct per-pair `transport_key` and `link_key` values, and the independently pinned `patient_link_pin`. Supply credentials from protected server configuration. Never put signing keys on either app.
+- Each site needs its own `role`, `local_site`, `peer_site`, private HTTPS `origin`, inbound `integration_user`, outbound `peer_token`, `operator_role`, `operators` mapping of users to opaque signers and `link_operators` list. Plain HTTP is limited to 127.0.0.1 between localhost test sites.
+- The server's `links` map contains already verified UUIDs, `patient`, `subscriber`, unique `encounters` and current `billing_access`. Provisioning or matching patients is outside this connection. An ended link only permits historical withdrawals if explicitly authorized on each side. A paused link denies even these. Revocation and its receipt stay on patient-link 1.0.
+- The chart clinician calls `open_chart.ehr_site.sign` by authenticated POST with the encounter, stable source event UUID and full confirmed billing snapshot. The server supplies the signer and time. Corrections advance the encounter version and identify superseded resources. `withdraw` accepts exact previously published pointers. A submitted intake alone never publishes a claim or a clinical fact.
+- `open_practice.ehr_site.review` reads through the billing controller's source. `review_status` returns the review action for a prior revision. A connected site never falls back to mock data after a failed read. No integration notification issues or voids a claim.
+
+## Delivery and handoff
+
+The clinician update, source event identity, version history and encrypted outbound envelope commit together. The scheduled dispatcher leases work for 90 seconds. Transport retries preserve the body and message ID with exponential delays capped at one hour. After eight failed attempts, the row is held. A permitted local operator can redrive a retryable row under its original identity. Investigate blocked or uncertain receipts before closure. Never mint a replacement ID. A successful receipt removes the outbound body. Retain the comparison hashes, receipts, history and approval audit through the agreed retry, recovery and retention windows.
+
+The `ehr_admission` module verifies two Ed25519 signatures over the canonical record with the `ehr-admission-v1` prefix and a NUL separator. Keep `current_record` on independently managed read-only storage outside the site backup. Use the same signed checkpoint on both peers. Local administrative installation is separate from the delivery API. The applications cannot sign or publish approvals.
+
+1. Start with a reconciled legacy record and the exact pinned schemas. Any known prototype deliveries must be accounted for first. Never infer that an unobserved queue is empty.
+2. Stage the matching frozen inventory on both peers. It includes at most 1,000 distinct unclosed 1.0 IDs with scope, sanitized digest and expiration. A mismatch, a pending read, an unresolved withdrawal or an incompatible identity blocks the transition. Reads and changes serialize on the local peer row. A site with a staged record that differs from the current external record refuses clinical traffic.
+3. The external authority may publish a checkpoint only after independently verifying both installations. In the frozen state new work queues for 2.0 but cannot dispatch. A separately approved drain record enables that work and admits only eligible original 1.0 deliveries. Patient-link revocations and receipts use their own version and key.
+4. Retirement requires a signed disposition for every member and matching local evidence. After recovery compare both peers with the authoritative checkpoint, reconcile any missing post-backup receipts, and verify matching outbox IDs before reopening traffic. A checkpoint digest alone cannot establish that a same-phase snapshot contains every later delivery.
+
+## Isolated qualification
+
+Run `deploy/practicelab/ehr_site_qa.py` from the practice code package only in a disposable QA bench. It requires the two freshly migrated localhost sites named in the script, an empty exchange ledger, both packages importable, local MariaDB and Redis, a private temporary `/qa` directory and `QA_EHR_DISPOSABLE=1`. It provisions synthetic actors and keys, writes local test configuration, runs both HTTP sites and starts a separate sender process. Use a fresh bench for another run. Do not run this script on a shared site. It grants no real peer admission.
+
 
 ## Ledger and retry behavior
 
