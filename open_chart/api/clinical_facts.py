@@ -26,6 +26,8 @@ class Publisher:
         self.peer = channel
         self.database = database
         self.source = clinician_source
+        if hasattr(database, "transaction"):
+            return  # Site migrations own the relational schema.
         with self._connect() as db:
             initialize(db)
             db.executescript("""
@@ -38,6 +40,10 @@ class Publisher:
 
     @contextmanager
     def _connect(self):
+        if hasattr(self.database, "transaction"):
+            with self.database.transaction() as db:
+                yield db
+            return
         db = sqlite3.connect(self.database, timeout=10)
         try:
             with db:
