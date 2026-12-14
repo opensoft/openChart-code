@@ -103,8 +103,8 @@ class Publisher:
             else:
                 raise Refused("invalid_request")
             if self.peer.version == "1.0" and encounter is not None:
-            raise Refused("qualification_control")
-        packet = self.peer.pack("response/" + nonce, msg)
+                raise Refused("qualification_control")
+            packet = self.peer.pack("response/" + nonce, msg)
             self.peer.require("read")
             return packet
 
