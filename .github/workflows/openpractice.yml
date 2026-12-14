@@ -1,0 +1,156 @@
+name: OpenPractice compatibility
+
+# Execute only the default branch workflow. Never check out the PR, use its
+# Actions, restore its caches or execute candidate code on this runner.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      number:
+        description: Open PR number to check again at its current head
+        type: number
+        required: true
+
+permissions:
+  id-token: write
+  pull-requests: read
+  statuses: write
+
+jobs:
+  compatibility:
+    if: github.repository == 'opensoft/openChart-code' && github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [production, main]
+    name: Verify OpenPractice ${{ matrix.target }}
+    concurrency:
+      group: openpractice-${{ github.event.number || inputs.number }}-${{ matrix.target }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      TARGET: ${{ matrix.target }}
+      REPORT_TOKEN: ${{ github.token }}
+    steps:
+      - name: Request an isolated site and report the verified receipt on the PR head
+        shell: python
+        run: |
+          import json, os, re, time, urllib.error, urllib.parse, urllib.request, uuid
+
+          class Direct(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args):
+                  return None
+
+          client = urllib.request.build_opener(Direct)
+          def call(url, token=None, body=None):
+              headers = {"Content-Type": "application/json"}
+              if token:
+                  headers["Authorization"] = "Bearer " + token
+              request = urllib.request.Request(url, data=json.dumps(body).encode() if body else None, headers=headers)
+              with client.open(request, timeout=65) as response:
+                  return json.loads(response.read(524288))
+
+          repo = "https://api.github.com/repos/opensoft/openChart-code"
+          token = os.environ["REPORT_TOKEN"]
+          with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as file:
+              event = json.load(file)
+          trigger = os.environ["GITHUB_EVENT_NAME"]
+          number = int(event["inputs"]["number"] if trigger == "workflow_dispatch" else event["number"])
+          pr = call(f"{repo}/pulls/{number}", token)
+          head = pr["head"]["sha"]
+          if (pr["state"] != "open" or pr["base"]["repo"]["id"] != 1452836099
+                  or not re.fullmatch("[a-f0-9]{40}", head)
+                  or (trigger != "workflow_dispatch" and event["pull_request"]["head"]["sha"] != head)):
+              raise SystemExit("PR closed or superseded")
+          target = os.environ["TARGET"]
+          run, attempt = int(os.environ["GITHUB_RUN_ID"]), int(os.environ["GITHUB_RUN_ATTEMPT"])
+          audience = "api://opensoft-qa/openpractice/" + target
+          uid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{audience}/1452836099/{run}/{attempt}/{head}"))
+          base = "https://codexfactory.opensoft.dev/qaframework/ci/openpractice/runs"
+          link = f"{base}/{uid}/{head}"
+          spec = dict(run=run, attempt=attempt, number=number, head=head, target=target, event=trigger)
+          print(f"PR #{number} {head} | OpenPractice {target} | {link}", flush=True)
+
+          def report(state, message):
+              data = dict(state=state, description=message, target_url=link,
+                          context="QA Framework / OpenPractice " + target)
+              for retry in range(4):
+                  try:
+                      return call(f"{repo}/statuses/{head}", token, data)
+                  except urllib.error.HTTPError as error:
+                      if error.code not in (429, 500, 502, 503, 504) or retry == 3:
+                          raise
+                  except (urllib.error.URLError, TimeoutError, ConnectionError):
+                      if retry == 3:
+                          raise
+                  time.sleep(3 * (retry + 1))
+
+          def fetch():
+              url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
+              url += "&" + urllib.parse.urlencode({"audience": f"{audience}/{number}/{head}"})
+              deadline = time.monotonic() + 2250
+              accepted = False
+              errors = 0
+              while time.monotonic() < deadline:
+                  try:
+                      if accepted:
+                          row = call(link)
+                      else:
+                          jwt = call(url, os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"])["value"]
+                          row = call(base, jwt, spec)
+                  except urllib.error.HTTPError as error:
+                      if error.code == 409 and not accepted:
+                          time.sleep(12)
+                          continue
+                      if error.code not in (429, 502, 503, 504) or errors >= 5:
+                          raise
+                      errors += 1
+                      time.sleep(9)
+                      continue
+                  except (urllib.error.URLError, TimeoutError, ConnectionError):
+                      if errors >= 5:
+                          raise
+                      errors += 1
+                      time.sleep(9)
+                      continue
+                  if ((row["id"], row["head"], row["run"], row["attempt"], row["number"], row["target"])
+                          != (uid, head, run, attempt, number, target)):
+                      raise ValueError("Receipt identity mismatch")
+                  accepted = True
+                  if row["status"] != "running":
+                      return row
+                  time.sleep(6)
+              raise TimeoutError("No completed receipt")
+
+          def verify(row):
+              result, = row["results"]
+              proof = result["result"]
+              flags = ("created", "capability", "factsVerified", "compatible", "otherEncounterEmpty",
+                       "otherLinkDenied", "afterReleaseGone", "databaseRemoved", "databaseUserRemoved",
+                       "siteDirectoryRemoved", "workerParked")
+              version, pattern = (("1.0", "sha256:[0-9a-f]{64}") if target == "production"
+                                  else ("2.0", "[0-9a-f]{40}"))
+              print(json.dumps(proof, sort_keys=True))
+              return (row["status"] == result["status"] == "completed"
+                      and result["test"] == "completed-office-visit"
+                      and all(proof[k] == row[k] for k in ("head", "run", "attempt", "number", "target",
+                                                           "fingerprint", "baseline", "practiceFingerprint"))
+                      and re.fullmatch("[0-9a-f]{64}", row["fingerprint"])
+                      and re.fullmatch(pattern, row["baseline"]) and proof["version"] == version
+                      and proof["serviceDate"] == "2026-11-20" and proof["diagnoses"] == ["E11.9", "I10"]
+                      and proof["workerPods"] == 0 and all(proof.get(k) is True for k in flags))
+
+          report("pending", "Testing a synthetic visit in a disposable OpenPractice site")
+          try:
+              receipt = fetch()
+              if not verify(receipt):
+                  raise ValueError("No verified compatibility and teardown proof")
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+                  print(f"[Verified receipt]({link}) for {head} against {target} {receipt['baseline']}. "
+                        "Billing facts, isolation, site removal and zero workers verified.", file=summary)
+          except Exception:
+              report("failure", "Could not verify compatibility, isolation and complete cleanup")
+              raise
+          report("success", "Verified billing facts, patient isolation, site removal and zero workers")
