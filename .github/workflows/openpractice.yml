@@ -3,8 +3,9 @@ name: OpenPractice compatibility
 # Execute only the default branch workflow. Never check out the PR, use its
 # Actions, restore its caches or execute candidate code on this runner.
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_run:
+    workflows: [Request OpenPractice compatibility]
+    types: [completed]
   workflow_dispatch:
     inputs:
       number:
@@ -19,14 +20,19 @@ permissions:
 
 jobs:
   compatibility:
-    if: github.repository == 'opensoft/openChart-code' && github.ref == 'refs/heads/main'
+    if: >-
+      github.repository == 'opensoft/openChart-code' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.path == '.github/workflows/openpractice-request.yml' &&
+        github.event.workflow_run.conclusion == 'success'))
     strategy:
       fail-fast: false
       matrix:
         target: [production, main]
     name: Verify OpenPractice ${{ matrix.target }}
     concurrency:
-      group: openpractice-${{ github.event.number || inputs.number }}-${{ matrix.target }}
+      group: openpractice-${{ github.event.workflow_run.pull_requests[0].number || inputs.number || github.event.workflow_run.head_sha }}-${{ matrix.target }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -57,12 +63,26 @@ jobs:
           with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as file:
               event = json.load(file)
           trigger = os.environ["GITHUB_EVENT_NAME"]
-          number = int(event["inputs"]["number"] if trigger == "workflow_dispatch" else event["number"])
+          if trigger == "workflow_dispatch":
+              number = int(event["inputs"]["number"])
+          else:
+              # A fork's workflow_run may have an empty pull_requests list.
+              # Resolve the live head through GitHub, never from a PR artifact.
+              upstream = event["workflow_run"]
+              sha = upstream["head_sha"]
+              if not re.fullmatch("[a-f0-9]{40}", sha):
+                  raise SystemExit("Invalid upstream revision")
+              if len(upstream["pull_requests"]) == 1:
+                  number = int(upstream["pull_requests"][0]["number"])
+              else:
+                  matches = call(f"{repo}/commits/{sha}/pulls", token)
+                  number, = [p["number"] for p in matches if p["state"] == "open"
+                             and p["head"]["sha"] == sha and p["base"]["repo"]["id"] == 1452836099]
           pr = call(f"{repo}/pulls/{number}", token)
           head = pr["head"]["sha"]
           if (pr["state"] != "open" or pr["base"]["repo"]["id"] != 1452836099
                   or not re.fullmatch("[a-f0-9]{40}", head)
-                  or (trigger != "workflow_dispatch" and event["pull_request"]["head"]["sha"] != head)):
+                  or (trigger != "workflow_dispatch" and sha != head)):
               raise SystemExit("PR closed or superseded")
           target = os.environ["TARGET"]
           run, attempt = int(os.environ["GITHUB_RUN_ID"]), int(os.environ["GITHUB_RUN_ATTEMPT"])

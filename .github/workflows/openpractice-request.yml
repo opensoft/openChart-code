@@ -1,0 +1,15 @@
+name: Request OpenPractice compatibility
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions: {}
+
+jobs:
+  request:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Trigger the trusted compatibility workflow
+        run: echo 'The QA Framework will verify this PR head after this job completes.'
