@@ -102,7 +102,7 @@ class Publisher:
                 msg = self._message("facts.result", self._read(db, encounter))
             else:
                 raise Refused("invalid_request")
-            if self.peer.version == "1.0" and encounter is not None:
+            if self.peer.version == "2.0" and encounter is not None:
                 raise Refused("qualification_control")
             packet = self.peer.pack("response/" + nonce, msg)
             self.peer.require("read")
