@@ -23,6 +23,11 @@ _TABLES = {
     "deliveries": "scope CHAR(64),event CHAR(36),message_id CHAR(36) UNIQUE,issued_at VARCHAR(48),checksum CHAR(64),PRIMARY KEY(scope,event)",
 }
 _EXTRA = {
+    "clinician": """identity_hash CHAR(64) PRIMARY KEY, local_user VARCHAR(140) UNIQUE NOT NULL,
+        workspace_id CHAR(36) NOT NULL, enrolled_at BIGINT NOT NULL""",
+    "workspace": """pair CHAR(64) PRIMARY KEY, practice_ref CHAR(64) NOT NULL UNIQUE,
+        workspace_id CHAR(36) NOT NULL UNIQUE, started_by CHAR(64) NOT NULL, started_at BIGINT NOT NULL,
+        sample MEDIUMTEXT""",
     "control": """pair CHAR(64) PRIMARY KEY, revision CHAR(64) NOT NULL, record_json LONGTEXT NOT NULL,
         incompatible INT NOT NULL DEFAULT 0""",
     "staged": "pair CHAR(64) PRIMARY KEY, revision CHAR(64) NOT NULL, proof LONGTEXT NOT NULL",

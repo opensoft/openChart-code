@@ -7,7 +7,7 @@ from .ehr_admission import check, pair_id
 from .ehr_wire import LIMIT, PINS, Channel, Refused
 
 
-def config(role):
+def config(role, *, include_workspace=True):
     import frappe
 
     cfg = frappe.conf.get("ehr_exchange")
@@ -15,6 +15,9 @@ def config(role):
     check(cfg["chart"] != cfg["practice"] and cfg["integration_user"] not in ("Guest", "Administrator"))
     check(cfg["integration_user"] not in cfg["operators"])
     check(cfg["local_site"] != cfg["peer_site"] and cfg["tenant"] and cfg["operators"] is not None)
+    if include_workspace and cfg.get("workspace_mode"):
+        from .ehr_workspace import with_workspace
+        return with_workspace(cfg)
     return cfg
 
 
@@ -88,7 +91,7 @@ def response(packet):
     return b64encode(packet).decode("ascii")
 
 
-def exchange(cfg, uid, version, packet, *, patient_link=False):
+def exchange(cfg, uid, version, packet, *, patient_link=False, clinician=False):
     import requests
 
     chart = cfg["role"] == "chart"
@@ -96,6 +99,9 @@ def exchange(cfg, uid, version, packet, *, patient_link=False):
     method = "open_practice.ehr_site.receive" if chart else "open_chart.ehr_site.read"
     if patient_link:
         method = ("open_practice" if chart else "open_chart") + ".ehr_links.receive"
+    if clinician:
+        check(chart and not patient_link and cfg.get("workspace_mode") == "synthetic-qa")
+        method = "open_practice.openchart_provider.confirm"
     origin = cfg["origin"]
     url = urlsplit(origin)
     local = (
