@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Clinical workspace · openChart</title>
+  <style>
+    body {margin:0; font:1rem/1.55 system-ui,sans-serif; color:#133b38; background:#f2f7f5}
+    header {background:#103f3c; color:#fff}
+    header div,main {max-width:60rem; margin:auto; padding:1.3rem 6vw}
+    header div {display:flex; align-items:center; justify-content:space-between}
+    header strong {font-size:1.25rem}
+    main {padding-top:clamp(2rem,9vh,7rem)}
+    h1 {font-size:clamp(1.9rem,5vw,3.8rem); line-height:1.1; margin:.5rem 0 1.7rem; overflow-wrap:anywhere}
+    small {text-transform:uppercase; letter-spacing:.12em; font-weight:650}
+    section {background:#fff; border:1px solid #c9dfd8; border-radius:1rem; padding:1rem 1.6rem}
+    a {display:inline-block; margin-top:2rem; color:#066a61; font-weight:650}
+  </style>
+</head>
+<body>
+  <header><div><strong>openChart</strong>{% if office %}<span id="chart-role">Clinician</span>{% endif %}</div></header>
+  <main>
+    {% if office %}
+      <small>Clinical workspace</small>
+      <h1 id="chart-office">{{ office | e }}</h1>
+      <section><h2>Practice access confirmed</h2>
+        <p>You’re signed in to this practice’s QA chart site. Use synthetic patients only.</p>
+      </section>
+    {% else %}
+      <h1 id="chart-unavailable">Chart access unavailable</h1>
+      <p>Return to My Practice to check your sign-in and practice access.</p>
+    {% endif %}
+    <a href="http://practice-qa.localhost:18245/{% if practice_id %}?practice={{ practice_id | urlencode }}{% endif %}">← Return to My Practice</a>
+  </main>
+</body>
+</html>

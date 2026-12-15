@@ -22,4 +22,5 @@ doc_events = {
 
 # Registered on install, inert until the site is explicitly bound.
 after_migrate = ["open_chart.ehr_store.install_tables"]
+on_login = ["open_chart.clinician_sso.require_sso"]
 scheduler_events = {"cron": {"* * * * *": ["open_chart.ehr_site.dispatch", "open_chart.ehr_links.dispatch"]}}
