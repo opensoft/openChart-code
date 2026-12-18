@@ -149,6 +149,10 @@ def _publish(encounter, event, snapshot, targets, reason=None):
     previous = _snapshot(scope, encounter)
     if snapshot is not None:
         check(not previous or not previous.get("_withdrawn"), "withdrawn_snapshot")
+        if cfg.get("handoff_enabled") and not previous:
+            from .ehr_handoff import require_author
+
+            require_author(scope, encounter)
         value, kind, refs, old = _signed(cfg, encounter, snapshot, previous)
     else:
         check(previous and targets, "missing_encounter")

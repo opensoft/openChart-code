@@ -23,6 +23,11 @@ _TABLES = {
     "deliveries": "scope CHAR(64),event CHAR(36),message_id CHAR(36) UNIQUE,issued_at VARCHAR(48),checksum CHAR(64),PRIMARY KEY(scope,event)",
 }
 _EXTRA = {
+    "initial": """pair CHAR(64), uid CHAR(36), mid CHAR(36), source CHAR(64), intent CHAR(64),
+        decision MEDIUMTEXT, active_source CHAR(64), active_target CHAR(64),
+        PRIMARY KEY(pair,uid), UNIQUE(pair,mid), UNIQUE(pair,active_source), UNIQUE(pair,active_target)""",
+    "started": """scope CHAR(64), encounter CHAR(64), author CHAR(64),
+        started TIMESTAMP DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(scope,encounter)""",
     "control": """pair CHAR(64) PRIMARY KEY, revision CHAR(64) NOT NULL, record_json LONGTEXT NOT NULL,
         incompatible INT NOT NULL DEFAULT 0""",
     "staged": "pair CHAR(64) PRIMARY KEY, revision CHAR(64) NOT NULL, proof LONGTEXT NOT NULL",

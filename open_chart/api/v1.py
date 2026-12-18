@@ -214,6 +214,11 @@ def register_external_identifier(
     decision is core.identity_decision; the controller guard enforces
     the same rule against any path that slips past this endpoint."""
     frappe.only_for(("System Manager",), message=True)
+    return _register_identifier(patient, issuer_or_endpoint, namespace, value, provenance)
+
+
+def _register_identifier(patient, issuer_or_endpoint, namespace, value, provenance, *, integration=False):
+    # The dedicated receiver authorizes the exact subject under its pair lock.
     decision = core.identity_decision(
         frappe.get_all(IDENTIFIER, fields=["patient", "issuer_or_endpoint", "value", "status"]),
         patient,
@@ -232,7 +237,11 @@ def register_external_identifier(
                 "status": "active" if decision == core.DECISION_REGISTER else "identity_review",
                 "provenance": provenance or f"registered via open_chart.api.v1 by {frappe.session.user}",
             }
-        ).insert()
+        )
+        if integration:
+            doc.insert(ignore_permissions=True)
+        else:
+            doc.insert()
     finally:
         frappe.flags.oc_api_write = False
     return {"name": doc.name, "status": doc.status}
