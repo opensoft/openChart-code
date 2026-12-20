@@ -22,6 +22,7 @@ def authorize(oidc, cfg, sub, **data):
     )
     response = requests.post(
         oidc.APP + "/api/method/open_practice.staff_sso.verify_chart",
+        headers={"X-Chart-Channel": cfg["channel"]},
         json=dict(client=cfg["client"], subject=sub, **data),
         timeout=(3, 12),
         allow_redirects=False,
@@ -53,7 +54,9 @@ def before_request():
 @frappe.whitelist(allow_guest=True, methods=["GET"])
 def enter(ticket):
     oidc, cfg = adapter()
-    oidc.require(isinstance(ticket, str) and len(ticket) == 43)
+    if not isinstance(ticket, str) or len(ticket) != 43:
+        oidc.audit("chart denied")
+        return oidc.redirect(oidc.APP + "/connected-logins?result=retry")
     oidc.start(cfg, "chart", data={"ticket": ticket}, prompt="none")
 
 
