@@ -48,7 +48,7 @@ def verify(cfg, proof):
         try:
             signature = base64.b64decode(proof[role], validate=True)
             Ed25519PublicKey.from_public_bytes(key).verify(signature, b"ehr-admission-v1\0" + encode(record))
-        except (ValueError, InvalidSignature):
+        except (KeyError, TypeError, ValueError, InvalidSignature):
             raise Refused("approval_invalid") from None
     entries = record["entries"]
     check(isinstance(entries, dict) and len(entries) <= MAX_LEGACY)
