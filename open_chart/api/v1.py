@@ -239,12 +239,40 @@ def _register_identifier(patient, issuer_or_endpoint, namespace, value, provenan
             }
         )
         if integration:
+            doc.effective_start = frappe.utils.now_datetime()
+            doc.identifier_version = 1
             doc.insert(ignore_permissions=True)
         else:
             doc.insert()
     finally:
         frappe.flags.oc_api_write = False
     return {"name": doc.name, "status": doc.status}
+
+
+
+def _retire_identifier(patient, issuer, value, origin, uid, event):
+    """Called only by the admitted link receiver under its pair lock."""
+    rows = frappe.db.sql(
+        """SELECT name FROM `tabOC Patient External Identifier`
+        WHERE patient=%s AND issuer_or_endpoint=%s AND namespace='openpractice' AND value=%s
+          AND status='active' AND provenance IN (%s,%s) FOR UPDATE""",
+        (patient, issuer, value, origin, "Patient link " + uid),
+    )
+    if len(rows) != 1:
+        frappe.throw("The original active patient link could not be verified")
+    doc = frappe.get_doc(IDENTIFIER, rows[0][0], for_update=True)
+    doc.effective_start = doc.effective_start or doc.creation
+    doc.effective_end = frappe.utils.now_datetime()
+    doc.identifier_version = (doc.identifier_version or 1) + 1
+    doc.provenance = f"{origin} revoked={event}"
+    doc.status = "revoked"
+    frappe.flags.oc_api_write = True
+    try:
+        doc.save(ignore_permissions=True)
+    finally:
+        frappe.flags.oc_api_write = False
+    if doc.status != "revoked":
+        frappe.throw("The patient link was not retired")
 
 
 def emit_submission_event(doc, method=None):

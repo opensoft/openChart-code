@@ -9,7 +9,7 @@ from frappe.utils.password import decrypt, encrypt
 
 from .ehr_admission import check, locked, pair_id
 from .ehr_history import fingerprint
-from .ehr_links import schema
+from .ehr_links import identifier_origin, schema
 from .ehr_transport import channel, config, decode_wire, link_for, require, response
 from .handoff_wire import PIN, ROLE, STATUS, pack, unpack, validator
 
@@ -87,7 +87,7 @@ def _decision(cfg, sent, allowed, revision):
                                          sex_recorded=snapshot["administrative_sex"])).insert(ignore_permissions=True).name
             subject["ehr_patient"] = _reference(cfg["chart"], "openchart", target)
         receipt = _register_identifier(target, cfg["practice"], "openpractice", patient,
-                                       "Patient link " + sent["link_id"], integration=True)
+                                       identifier_origin(sent["link_id"], sent["message_id"]), integration=True)
         check(receipt["status"] == "active")
         outcome = dict(result="linked", applied_version=payload["demographic_version"])
     reply = dict(contract=sent["contract"], contract_version="1.0", issuer=cfg["chart"],
