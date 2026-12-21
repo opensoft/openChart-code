@@ -35,6 +35,10 @@ def pair_id(cfg):
     return fingerprint([cfg["tenant"], cfg["chart"], cfg["practice"], CONTRACT, PINS])
 
 
+class IncompleteApproval(Refused):
+    """An absent signature prohibits exchange but may be restored on the next attempt."""
+
+
 def verify(cfg, proof):
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -44,12 +48,19 @@ def verify(cfg, proof):
     check(record["legacy_reconciled"] is True and type(record["sequence"]) is int)
     keys = [base64.b64decode(cfg["approvers"][role], validate=True) for role in ("chart", "practice")]
     check(keys[0] != keys[1] and all(k != bytes.fromhex(cfg["transport_key"]) for k in keys))
+    incomplete = False
     for role, key in zip(("chart", "practice"), keys, strict=True):
+        if proof.get(role) is None:
+            # Still verify the other role. An invalid signature takes priority.
+            incomplete = True
+            continue
         try:
             signature = base64.b64decode(proof[role], validate=True)
             Ed25519PublicKey.from_public_bytes(key).verify(signature, b"ehr-admission-v1\0" + encode(record))
-        except (KeyError, TypeError, ValueError, InvalidSignature):
+        except (TypeError, ValueError, InvalidSignature):
             raise Refused("approval_invalid") from None
+    if incomplete:
+        raise IncompleteApproval("approval_invalid")
     entries = record["entries"]
     check(isinstance(entries, dict) and len(entries) <= MAX_LEGACY)
     for event, entry in entries.items():
