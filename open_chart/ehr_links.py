@@ -71,7 +71,38 @@ def _lock(cfg):
     check(frappe.db.sql("SELECT pair FROM ehr_control WHERE pair=%s FOR UPDATE", (pair_id(cfg),)))
 
 
-def _revoke(cfg, uid):
+def identifier_origin(uid, mid):
+    return f"{NAME}/1.0 link={uid} created={mid}"
+
+
+def _retire_initial(cfg, uid, event):
+    from .api.v1 import _retire_identifier
+
+    pair = pair_id(cfg)
+    rows = frappe.db.sql(
+        """SELECT mid,decision,active_target FROM ehr_initial
+           WHERE pair=%s AND uid=%s AND active_source IS NOT NULL FOR UPDATE""",
+        (pair, uid),
+    )
+    if not rows:  # Provisioned links have no native first-link receipt.
+        return
+    mid, sealed, target = rows[0]
+    record = json.loads(decrypt(sealed))
+    sent, reply = record["sent"], record["reply"]
+    check(sent["link_id"] == uid and sent["message_id"] == mid and sent["issuer"] == cfg["practice"])
+    check(reply["link_id"] == uid and reply["correlation_id"] == mid and reply["payload"]["result"] == "linked")
+    patient = reply["subject"]["ehr_patient"]["value"]
+    check(fingerprint(patient) == target)
+    value = sent["subject"]["openpractice_patient"]["value"]
+    _retire_identifier(patient, cfg["practice"], value, identifier_origin(uid, mid), uid, event)
+    frappe.db.sql(
+        "UPDATE ehr_initial SET active_source=NULL,active_target=NULL WHERE pair=%s AND uid=%s",
+        (pair, uid),
+    )
+
+
+def _revoke(cfg, uid, mid):
+    _retire_initial(cfg, uid, mid)
     frappe.db.sql(
         "INSERT IGNORE INTO ehr_revoked(pair,uid,effective_end) VALUES(%s,%s,%s)",
         (pair_id(cfg), uid, int(time.time())),
@@ -101,7 +132,7 @@ def revoke(uid, event, reason):
             "SELECT 1 FROM ehr_revoked WHERE pair=%s AND uid=%s FOR UPDATE", (pair_id(cfg), uid)
         )
     )
-    _revoke(cfg, uid)
+    _revoke(cfg, uid, mid)
     frappe.db.sql(
         "INSERT INTO ehr_links VALUES(%s,%s,%s,%s,%s,'queued',0)",
         (issuer, mid, uid, intent, encrypt(encode(msg).decode())),
@@ -125,7 +156,7 @@ def receive(uid, version, wire):
         check(saved[0][0] == fingerprint(msg), "event_conflict")
         ack = json.loads(decrypt(saved[0][1]))
     else:
-        _revoke(cfg, uid)
+        _revoke(cfg, uid, mid)
         ack = _message(cfg, uid, "message.ack", dict(acked_message_id=mid, result="received"), str(uuid4()))
         frappe.db.sql(
             "INSERT INTO ehr_links VALUES(%s,%s,%s,%s,%s,'received',0)",
