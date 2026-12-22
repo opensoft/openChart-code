@@ -10,7 +10,7 @@ import frappe
 from frappe.utils.password import decrypt, encrypt
 
 from .api.clinical_facts import Publisher, SignedEncounter
-from .ehr_admission import binding, check, locked, pair_id
+from .ehr_admission import IncompleteApproval, binding, check, locked, pair_id
 from .ehr_history import fingerprint
 from .ehr_store import SiteLedger
 from .ehr_transport import (
@@ -270,6 +270,8 @@ def dispatch(limit=20):
         mid, _, _, _, attempts, lease, _, _ = job
         try:
             result = _send(cfg, job)
+        except IncompleteApproval:
+            result = "retry"
         except Refused as exc:
             result = "retry" if str(exc) in ("peer_unavailable", "stale_checkpoint") else "blocked"
         except Exception:
